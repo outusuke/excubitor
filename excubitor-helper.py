@@ -202,12 +202,23 @@ def _gid():
         return 0  # no such group: keep the file world-readable
 
 
+_ns_json = (None, "")
+
+
+def _ns_text(ns):
+    global _ns_json
+    if _ns_json[0] is not ns:  # scanned every 2 s, published every 1 s: encode once
+        _ns_json = (ns, json.dumps(ns))
+    return _ns_json[1]
+
+
 def publish(cur, ns=None, gid=0):
     tmp = OUT + ".tmp"
     data = {"v": SCHEMA, "t": time.time(), "rx": cur["rx"], "tx": cur["tx"],
             "trx": cur["trx"], "ttx": cur["ttx"]}  # additive keys: older GUIs ignore them
+    text = json.dumps(data)  # json.dump(data, f) would use the slow pure-Python encoder
     if ns is not None:
-        data["ns"] = ns
+        text = text[:-1] + ', "ns": ' + _ns_text(ns) + "}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         if gid:  # opt-in privacy: only root and members of group "excubitor" can read it
@@ -215,7 +226,7 @@ def publish(cur, ns=None, gid=0):
             os.fchmod(fd, 0o640)
         else:  # original behavior: world-readable, so the GUI works with no setup
             os.fchmod(fd, 0o644)
-        json.dump(data, f)
+        f.write(text)
     os.replace(tmp, OUT)  # atomic: the GUI never sees a half-written file
 
 

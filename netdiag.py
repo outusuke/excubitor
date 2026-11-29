@@ -164,7 +164,8 @@ class InodeMap:
             os.close(dfd)
 
     def pids(self, inodes):
-        want = {i for i in inodes if i and i not in self.map and i not in self.dead}
+        inodes = {i for i in inodes if i}
+        want = {i for i in inodes if i not in self.map and i not in self.dead}
         now = time.monotonic()
         if not want or now - self.t < self.min_gap:
             return self.map
@@ -175,12 +176,14 @@ class InodeMap:
             if pid not in self.seen:
                 self._scan_pid(pid, found)
         if want <= found.keys():  # new processes explain everything: skip the full walk
-            self.map = {**found, **self.map}
+            full = {**found, **self.map}
         else:
             full = {}
             for pid in live:
                 self._scan_pid(pid, full)
-            self.map = full  # also drops entries of exited processes
-            self.dead = {i for i in want if i not in full}
+            self.dead = inodes - full.keys()
+        # the walk also sees unix sockets and exited processes' leftovers
+        self.map = {i: p for i, p in full.items() if i in inodes}
+        self.dead &= inodes
         self.seen = set(live)
         return self.map
