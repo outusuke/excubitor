@@ -5,6 +5,7 @@ Per-process network monitor for Linux (GTK4 + libadwaita).
 ```
 python3 excubitor.py          # real data
 python3 excubitor.py --fake   # generated data, for UI work
+python3 excubitor.py --install    # add to the applications menu (--uninstall removes it)
 ```
 
 Needs: PyGObject, GTK 4, libadwaita 1.x, psutil.
@@ -19,7 +20,12 @@ Needs: PyGObject, GTK 4, libadwaita 1.x, psutil.
 
 ## Install
 
-Main menu, Add to Applications Menu: copies the program to `~/.local/share/excubitor`, adds a launcher at `~/.local/bin/excubitor` and a menu entry. Untick it to remove them. Tick it again after updating the files to refresh the copy.
+```
+python3 excubitor.py --install
+python3 excubitor.py --uninstall
+```
+
+Copies the program to `~/.local/share/excubitor`, adds a launcher at `~/.local/bin/excubitor` and a menu entry. Run `--install` again after updating the files to refresh the copy. The main menu has the same switch, Add to Applications Menu. This does not install the root helper, see Helper below.
 
 ## Packet capture
 

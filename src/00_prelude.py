@@ -5,6 +5,7 @@
 
     python3 excubitor.py          # real data via psutil
     python3 excubitor.py --fake   # fake, constantly changing data for UI work
+    python3 excubitor.py --install    # add to the applications menu (--uninstall removes it)
 
 Deps: PyGObject, GTK 4, libadwaita 1.x, psutil (real mode only).
 """
