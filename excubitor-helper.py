@@ -285,6 +285,14 @@ def install():
     print("Installed and started %s" % UNIT_NAME)
 
 
+def _in_service(pid):
+    try:
+        with open("/proc/%s/cgroup" % pid) as f:
+            return any(line.rstrip().endswith("/" + UNIT_NAME) for line in f)
+    except OSError:
+        return False
+
+
 def _stray_helpers():
     """PIDs of helpers started by hand (`python3 excubitor-helper.py`), not by systemd.
 
@@ -304,7 +312,8 @@ def _stray_helpers():
         # from an older version that ran in the foreground. Only our own PID is skipped.
         script = next((a for a in argv[1:] if not a.startswith("-")), "")
         if (os.path.basename(argv[0]).startswith("python")
-                and os.path.basename(script) == "excubitor-helper.py"):
+                and os.path.basename(script) == "excubitor-helper.py"
+                and not _in_service(entry)):
             pids.append(int(entry))
     return pids
 
@@ -347,12 +356,16 @@ def uninstall():
             os.remove(path)
         except OSError:
             pass
+    try:
+        os.rmdir(OUT_DIR)
+    except OSError:
+        pass
     print("Removed %s" % UNIT_NAME)
 
 
 def main():
     args = sys.argv[1:]
-    if args and args[0] not in ("--run", "--install", "--uninstall"):
+    if len(args) > 1 or args and args[0] not in ("--run", "--install", "--uninstall"):
         sys.exit("usage: excubitor-helper.py [--run | --install | --uninstall]")
     if os.geteuid() != 0:
         sys.exit("excubitor-helper must run as root: sudo python3 excubitor-helper.py %s" % " ".join(args))
