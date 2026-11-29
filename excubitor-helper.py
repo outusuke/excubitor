@@ -58,7 +58,7 @@ UNIT_NAME = "excubitor-helper.service"
 UNIT_PATH = "/etc/systemd/system/" + UNIT_NAME
 
 UNIT = """[Unit]
-Description=Excubitor helper (per-process UDP byte counters via bpftrace)
+Description=Excubitor helper (per-process UDP and TCP byte counters via bpftrace)
 Documentation=file://{script}
 
 [Service]
@@ -204,13 +204,14 @@ def publish(cur, ns=None, gid=0):
             "trx": cur["trx"], "ttx": cur["ttx"]}  # additive keys: older GUIs ignore them
     if ns is not None:
         data["ns"] = ns
-    with open(tmp, "w") as f:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        if gid:  # opt-in privacy: only root and members of group "excubitor" can read it
+            os.fchown(fd, 0, gid)
+            os.fchmod(fd, 0o640)
+        else:  # original behavior: world-readable, so the GUI works with no setup
+            os.fchmod(fd, 0o644)
         json.dump(data, f)
-    if gid:  # opt-in privacy: only root and members of group "excubitor" can read it
-        os.chown(tmp, 0, gid)
-        os.chmod(tmp, 0o640)
-    else:  # original behavior: world-readable, so the GUI works with no setup
-        os.chmod(tmp, 0o644)
     os.replace(tmp, OUT)  # atomic: the GUI never sees a half-written file
 
 
@@ -286,8 +287,9 @@ def _stray_helpers():
             continue
         # Any python running excubitor-helper.py counts, including a leftover `--install`
         # from an older version that ran in the foreground. Only our own PID is skipped.
-        if (len(argv) >= 2 and os.path.basename(argv[0]).startswith("python")
-                and os.path.basename(argv[1]) == "excubitor-helper.py"):
+        script = next((a for a in argv[1:] if not a.startswith("-")), "")
+        if (os.path.basename(argv[0]).startswith("python")
+                and os.path.basename(script) == "excubitor-helper.py"):
             pids.append(int(entry))
     return pids
 
