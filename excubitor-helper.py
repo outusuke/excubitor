@@ -153,11 +153,15 @@ def ns_scanner(state, stop):
     except OSError as e:
         print("socket scanning disabled:", e, file=sys.stderr)
         return
+    last = None
     while not stop.is_set():
         try:
             state["ns"] = scanner.scan()
+            last = None
         except Exception as e:  # never let the scanner kill the helper
-            print("socket scan failed:", e, file=sys.stderr)
+            if str(e) != last:  # a stuck scan would otherwise fill the journal
+                print("socket scan failed:", e, file=sys.stderr)
+            last = str(e)
         stop.wait(NS_INTERVAL)
 
 
@@ -327,7 +331,7 @@ def uninstall():
     shutil.rmtree(INSTALL_DIR, ignore_errors=True)  # includes __pycache__
     if shutil.which("systemctl"):
         _systemctl("daemon-reload", check=False)
-    for path in (OUT, LOCK):
+    for path in (OUT, OUT + ".tmp", LOCK):
         try:
             os.remove(path)
         except OSError:
@@ -384,6 +388,7 @@ def main():
     signal.signal(signal.SIGINT, stop)
 
     published = False
+    write_ok = True
     cur = _empty()
     try:
         for line in proc.stdout:
@@ -391,8 +396,14 @@ def main():
             if m:
                 cur[m.group(1)][m.group(2)] = int(m.group(3))
             elif line.strip() == "=":  # end of one 1-second sample
-                publish(cur, ns_state["ns"], gid)
-                published = True
+                try:
+                    publish(cur, ns_state["ns"], gid)
+                except OSError as e:  # a full /run shouldn't cost us the running counters
+                    if write_ok:
+                        print("cannot write %s: %s" % (OUT, e), file=sys.stderr)
+                    write_ok = False
+                else:
+                    published = write_ok = True
                 cur = _empty()
     finally:
         stop_ev.set()
