@@ -5,8 +5,13 @@
 It counts UDP and TCP bytes per process, lists sockets (netlink sock_diag) inside sandbox network namespaces,
 and tells the GUI which process owns sockets of other users.
 
-Run as root:   sudo python3 excubitor-helper.py              (foreground)
-               sudo python3 excubitor-helper.py --install    (systemd service, starts now + at boot)
+Normally the GUI starts it for you with `pkexec ... --session` and stops it when the window
+closes: no service, nothing left running. In that mode it prints one JSON line per second on
+stdout and exits as soon as its stdin closes (GUI closed or crashed).
+
+Run as root:   sudo python3 excubitor-helper.py --session    (JSON lines on stdout, for testing)
+               sudo python3 excubitor-helper.py              (foreground, writes /run/excubitor/udp.json)
+               sudo python3 excubitor-helper.py --install    (optional systemd service, starts now + at boot)
                sudo python3 excubitor-helper.py --uninstall  (stop and remove the service)
 Needs:         bpftrace  (sudo dnf install bpftrace  /  sudo apt install bpftrace)
 
@@ -212,13 +217,23 @@ def _ns_text(ns):
     return _ns_json[1]
 
 
-def publish(cur, ns=None, gid=0):
-    tmp = OUT + ".tmp"
+def payload(cur, ns=None):
     data = {"v": SCHEMA, "t": time.time(), "rx": cur["rx"], "tx": cur["tx"],
             "trx": cur["trx"], "ttx": cur["ttx"]}  # additive keys: older GUIs ignore them
     text = json.dumps(data)  # json.dump(data, f) would use the slow pure-Python encoder
     if ns is not None:
         text = text[:-1] + ', "ns": ' + _ns_text(ns) + "}"
+    return text
+
+
+def emit(cur, ns=None):
+    sys.stdout.write(payload(cur, ns) + "\n")
+    sys.stdout.flush()
+
+
+def publish(cur, ns=None, gid=0):
+    tmp = OUT + ".tmp"
+    text = payload(cur, ns)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         if gid:  # opt-in privacy: only root and members of group "excubitor" can read it
@@ -365,8 +380,9 @@ def uninstall():
 
 def main():
     args = sys.argv[1:]
-    if len(args) > 1 or args and args[0] not in ("--run", "--install", "--uninstall"):
-        sys.exit("usage: excubitor-helper.py [--run | --install | --uninstall]")
+    if len(args) > 1 or args and args[0] not in ("--run", "--session", "--install", "--uninstall"):
+        sys.exit("usage: excubitor-helper.py [--session | --run | --install | --uninstall]")
+    session = args == ["--session"]
     if os.geteuid() != 0:
         sys.exit("excubitor-helper must run as root: sudo python3 excubitor-helper.py %s" % " ".join(args))
     if args and args[0] == "--install":
@@ -387,9 +403,10 @@ def main():
         ttx = trx = []
         print("TCP send/receive probes not found: counting UDP only.", file=sys.stderr)
 
-    os.makedirs(OUT_DIR, exist_ok=True)
-    os.chmod(OUT_DIR, 0o755)
-    lock = single_instance()  # keep this reference alive for the whole run  # noqa: F841
+    if not session:
+        os.makedirs(OUT_DIR, exist_ok=True)
+        os.chmod(OUT_DIR, 0o755)
+        lock = single_instance()  # keep this reference alive for the whole run  # noqa: F841
     gid = _gid()
 
     # stderr is inherited, so bpftrace errors land in the terminal / journal.
@@ -410,6 +427,15 @@ def main():
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    if session:
+        def watch_stdin():  # EOF on stdin: the GUI is gone
+            try:
+                while sys.stdin.buffer.read(4096):
+                    pass
+            except (OSError, ValueError):
+                pass
+            stop()
+        threading.Thread(target=watch_stdin, daemon=True).start()
 
     published = False
     write_ok = True
@@ -421,7 +447,13 @@ def main():
                 cur[m.group(1)][m.group(2)] = int(m.group(3))
             elif line.strip() == "=":  # end of one 1-second sample
                 try:
-                    publish(cur, ns_state["ns"], gid)
+                    if session:
+                        emit(cur, ns_state["ns"])
+                    else:
+                        publish(cur, ns_state["ns"], gid)
+                except BrokenPipeError:
+                    stop()
+                    break
                 except OSError as e:  # a full /run shouldn't cost us the running counters
                     if write_ok:
                         print("cannot write %s: %s" % (OUT, e), file=sys.stderr)
@@ -437,10 +469,11 @@ def main():
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-        try:
-            os.remove(OUT)  # no file = the GUI knows the helper is gone
-        except OSError:
-            pass
+        if not session:
+            try:
+                os.remove(OUT)  # no file = the GUI knows the helper is gone
+            except OSError:
+                pass
     rc = proc.wait()
     if stopping:
         sys.exit(0)  # asked to stop: not a failure

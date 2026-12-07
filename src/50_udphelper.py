@@ -1,6 +1,6 @@
 # ----------------------------------------- counters written by the root helper
 class UdpHelper:
-    """Reads the cumulative per-PID UDP counters written by excubitor-helper.py."""
+    """Per-PID counters from excubitor-helper.py: a pkexec session pipe, or the service's file."""
 
     def __init__(self, path=HELPER_FILE):
         self.path = path
@@ -10,6 +10,63 @@ class UdpHelper:
         self.ns_cache = []
         self._host_map, self._host_t = {}, None
         self.tcp_rates = {}  # pid -> (down, up) from the helper's TCP probes
+        self.proc = None
+        self._latest = None
+        self._err = []
+        self.ended = None
+
+    def session_active(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start_session(self, helper):
+        if self.proc is not None:
+            return
+        self._latest, self._err, self.ended = None, [], None
+        proc = subprocess.Popen(["pkexec", sys.executable, helper, "--session"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.proc = proc
+        threading.Thread(target=self._read, args=(proc,), daemon=True).start()
+        threading.Thread(target=self._read_err, args=(proc,), daemon=True).start()
+
+    def _read(self, proc):
+        for line in proc.stdout:
+            try:
+                d = json.loads(line)
+                if isinstance(d, dict):
+                    self._latest = d
+            except ValueError:
+                continue
+        rc = proc.wait()
+        if self.proc is proc:  # died, not stopped by us
+            self.proc, self._latest = None, None
+            self.ended = (rc, "".join(self._err[-5:]).strip())
+
+    def _read_err(self, proc):
+        for line in proc.stderr:
+            self._err.append(line)
+            del self._err[:-20]
+
+    def stop_session(self):
+        proc, self.proc, self._latest = self.proc, None, None
+        if proc is None:
+            return
+        try:
+            proc.stdin.close()  # EOF makes the helper exit
+        except OSError:
+            pass
+        try:
+            proc.wait(3)
+        except subprocess.TimeoutExpired:
+            pass  # root child, can't be killed from here
+
+    def _read_sample(self):
+        if self.proc is not None:
+            if self._latest is None:
+                raise ValueError("no data yet")
+            return self._latest
+        with open(self.path) as f:
+            return json.load(f)
 
     def host_pid(self, proto, local, remote):
         """PID of a host-namespace socket psutil couldn't attribute (other users'
@@ -63,8 +120,7 @@ class UdpHelper:
     def rates(self):
         """{pid: (down, up)} in bytes/s, or None if the helper isn't usable."""
         try:
-            with open(self.path) as f:
-                d = json.load(f)
+            d = self._read_sample()
             t = float(d["t"])
             if time.time() - t > HELPER_MAX_AGE:
                 raise ValueError("stale")

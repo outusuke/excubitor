@@ -182,7 +182,7 @@ class Row(GObject.Object):
 
 # ----------------------------------------- counters written by the root helper
 class UdpHelper:
-    """Reads the cumulative per-PID UDP counters written by excubitor-helper.py."""
+    """Per-PID counters from excubitor-helper.py: a pkexec session pipe, or the service's file."""
 
     def __init__(self, path=HELPER_FILE):
         self.path = path
@@ -192,6 +192,63 @@ class UdpHelper:
         self.ns_cache = []
         self._host_map, self._host_t = {}, None
         self.tcp_rates = {}  # pid -> (down, up) from the helper's TCP probes
+        self.proc = None
+        self._latest = None
+        self._err = []
+        self.ended = None
+
+    def session_active(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start_session(self, helper):
+        if self.proc is not None:
+            return
+        self._latest, self._err, self.ended = None, [], None
+        proc = subprocess.Popen(["pkexec", sys.executable, helper, "--session"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.proc = proc
+        threading.Thread(target=self._read, args=(proc,), daemon=True).start()
+        threading.Thread(target=self._read_err, args=(proc,), daemon=True).start()
+
+    def _read(self, proc):
+        for line in proc.stdout:
+            try:
+                d = json.loads(line)
+                if isinstance(d, dict):
+                    self._latest = d
+            except ValueError:
+                continue
+        rc = proc.wait()
+        if self.proc is proc:  # died, not stopped by us
+            self.proc, self._latest = None, None
+            self.ended = (rc, "".join(self._err[-5:]).strip())
+
+    def _read_err(self, proc):
+        for line in proc.stderr:
+            self._err.append(line)
+            del self._err[:-20]
+
+    def stop_session(self):
+        proc, self.proc, self._latest = self.proc, None, None
+        if proc is None:
+            return
+        try:
+            proc.stdin.close()  # EOF makes the helper exit
+        except OSError:
+            pass
+        try:
+            proc.wait(3)
+        except subprocess.TimeoutExpired:
+            pass  # root child, can't be killed from here
+
+    def _read_sample(self):
+        if self.proc is not None:
+            if self._latest is None:
+                raise ValueError("no data yet")
+            return self._latest
+        with open(self.path) as f:
+            return json.load(f)
 
     def host_pid(self, proto, local, remote):
         """PID of a host-namespace socket psutil couldn't attribute (other users'
@@ -245,8 +302,7 @@ class UdpHelper:
     def rates(self):
         """{pid: (down, up)} in bytes/s, or None if the helper isn't usable."""
         try:
-            with open(self.path) as f:
-                d = json.load(f)
+            d = self._read_sample()
             t = float(d["t"])
             if time.time() - t > HELPER_MAX_AGE:
                 raise ValueError("stale")
@@ -702,7 +758,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.spinner = Gtk.Spinner()
         self.enable_btn = Gtk.Button(label="Enable…")
         self.enable_btn.add_css_class("suggested-action")
-        self.enable_btn.connect("clicked", lambda *_: self._run_helper("--install"))
+        self.enable_btn.connect("clicked", lambda *_: self._start_session())
         close = Gtk.Button(icon_name="window-close-symbolic", tooltip_text="Dismiss")
         close.add_css_class("flat")
         close.add_css_class("circular")
@@ -716,11 +772,15 @@ class MainWindow(Adw.ApplicationWindow):
     def _update_banner(self):
         ok = self.backend.helper_ok
         fake = getattr(self.backend, "fake", False)
-        show = bool(self._notice) or (not ok and not self.dismissed and not fake)
-        self.banner_label.set_label(self._notice or self.BANNER_TEXT)
-        self.spinner.set_visible(self._helper_busy)
-        self.spinner.set_spinning(self._helper_busy)
-        self.enable_btn.set_visible(not ok and not self._helper_busy and not fake)
+        udp = getattr(self.backend, "udp", None)
+        starting = udp is not None and udp.proc is not None and not ok
+        busy = self._helper_busy or starting
+        show = bool(self._notice) or (not ok and not self.dismissed and not fake) or starting
+        self.banner_label.set_label(self._notice or ("Starting enhanced monitoring…" if starting
+                                                     else self.BANNER_TEXT))
+        self.spinner.set_visible(busy)
+        self.spinner.set_spinning(busy)
+        self.enable_btn.set_visible(not ok and not busy and not fake)
         self.banner_rev.set_reveal_child(show)
         self.act_udp.set_state(GLib.Variant.new_boolean(bool(ok)))
 
@@ -733,7 +793,42 @@ class MainWindow(Adw.ApplicationWindow):
         self._update_banner()
 
     def _on_udp(self, _act, value):
-        self._run_helper("--install" if value.get_boolean() else "--uninstall")
+        udp = getattr(self.backend, "udp", None)
+        if value.get_boolean():
+            self._start_session()
+        elif udp is not None and udp.session_active():
+            udp.stop_session()
+            self.dismissed = True
+            save_state({"udp_banner_dismissed": True})
+            self._update_banner()
+        elif trusted_helper():  # legacy service
+            self._run_helper("--uninstall")
+
+    def _start_session(self):
+        udp = getattr(self.backend, "udp", None)
+        if udp is None or udp.proc is not None or self._helper_busy:
+            return
+        helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "excubitor-helper.py")
+        self._notice = None
+        try:
+            udp.start_session(helper)
+        except OSError as e:
+            self._notice = f"Could not start pkexec: {e}"
+        self._update_banner()
+
+    def _check_session(self):
+        udp = getattr(self.backend, "udp", None)
+        ended = udp.ended if udp is not None else None
+        if ended is None:
+            return
+        udp.ended = None
+        rc, err = ended
+        if rc in (126, 127) and not err:
+            msg = "Authentication was cancelled or failed."
+        else:
+            msg = "Enhanced monitoring stopped" + (f": {err.splitlines()[-1]}" if err else f" (exit {rc}).")
+        self._notice = msg
+        self._update_banner()
 
     def _run_helper(self, flag):
         if self._helper_busy:
@@ -770,6 +865,12 @@ class MainWindow(Adw.ApplicationWindow):
             self._helper_done(flag, code == 0, msg)
 
         proc.communicate_utf8_async(None, None, done)
+
+    def do_close_request(self):
+        udp = getattr(self.backend, "udp", None)
+        if udp is not None:
+            udp.stop_session()
+        return False
 
     def _helper_done(self, flag, ok, msg):
         self._helper_busy = False
@@ -1052,6 +1153,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     # ---- polling (worker thread -> main thread)
     def _tick(self):
+        self._check_session()
         if not self._busy and not self.paused:
             self._busy = True
             threading.Thread(target=self._work, daemon=True).start()
@@ -1175,13 +1277,12 @@ def install_cli(on):
         return "could not %s: %s" % ("install" if on else "uninstall", e)
     if on:
         print("Installed to %s\nMenu entry: %s\nLauncher: %s" % (p["dir"], p["desktop"], p["bin"]))
-        if not trusted_helper():
-            print("For UDP rates and other users' processes: sudo python3 %s --install"
-                  % os.path.join(p["dir"], "excubitor-helper.py"))
+        print("UDP rates and other users' processes: use Enhanced Monitoring in the menu "
+              "(root helper, runs only while the window is open).")
     else:
         print("Removed %s, %s and %s" % (p["dir"], p["desktop"], p["bin"]))
         if trusted_helper():
-            print("The root helper is still installed: sudo python3 %s --uninstall" % trusted_helper())
+            print("An old always-on root helper service is still installed: sudo python3 %s --uninstall" % trusted_helper())
 
 
 if __name__ == "__main__":

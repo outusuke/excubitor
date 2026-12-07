@@ -13,7 +13,7 @@ Needs: PyGObject, GTK 4, libadwaita 1.x, psutil.
 ## Files
 
 - `excubitor.py`: the GUI. Runs unprivileged.
-- `excubitor-helper.py`: root helper. Counts UDP and TCP bytes per PID with bpftrace kprobes, lists sockets in sandbox network namespaces, and writes cumulative counters once a second to `/run/excubitor/udp.json`. The GUI diffs them to get rates.
+- `excubitor-helper.py`: root helper. Counts UDP and TCP bytes per PID with bpftrace kprobes and lists sockets in sandbox network namespaces. Started by the GUI on demand; sends cumulative counters once a second. The GUI diffs them to get rates.
 - `excapture.py`: packet capture (nftables + dumpcap, piped into Wireshark or a pcapng file). Used by the right-click menu.
 - `netdiag.py`: socket tables from NETLINK_SOCK_DIAG (replaces `ss` and `nsenter`). Entering another namespace needs root.
 - `netresolve.py`: non-blocking cached reverse DNS. Opt-in, since every lookup sends the peer IP to your resolver.
@@ -25,7 +25,7 @@ python3 excubitor.py --install
 python3 excubitor.py --uninstall
 ```
 
-Copies the program to `~/.local/share/excubitor`, adds a launcher at `~/.local/bin/excubitor` and a menu entry. Run `--install` again after updating the files to refresh the copy. The main menu has the same switch, Add to Applications Menu. This does not install the root helper, see Helper below.
+Copies the program to `~/.local/share/excubitor`, adds a launcher at `~/.local/bin/excubitor` and a menu entry. Run `--install` again after updating the files to refresh the copy. The main menu has the same switch, Add to Applications Menu. The root helper is not installed; it is started on demand, see Helper below.
 
 ## Packet capture
 
@@ -33,15 +33,20 @@ The right-click menu of a process row offers Capture in Wireshark and Record to 
 
 ## Helper
 
-Needs `bpftrace`.
+Needs `bpftrace`. There is no background service: Enhanced Monitoring (banner button or main menu) starts the helper through pkexec and it runs only while the Excubitor window is open. It sends one JSON line per second to the GUI over a pipe and exits when the pipe closes, so closing or crashing the GUI stops it. Nothing is written to `/run`.
 
 ```
-sudo python3 excubitor-helper.py              # foreground
+sudo python3 excubitor-helper.py --session    # same stream in a terminal, for debugging
+```
+
+Optional, for an always-on setup (the old behavior, writes `/run/excubitor/udp.json`):
+
+```
 sudo python3 excubitor-helper.py --install    # systemd service, now + at boot
 sudo python3 excubitor-helper.py --uninstall
 ```
 
-The GUI can also install it through pkexec. To restrict the counters file to a group, create a group named `excubitor` before starting the helper; the file becomes `0640 root:excubitor`.
+The GUI uses the service's file when no session is running. To restrict that file to a group, create a group named `excubitor` before starting the service; the file becomes `0640 root:excubitor`.
 
 ## Limits
 

@@ -219,7 +219,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.spinner = Gtk.Spinner()
         self.enable_btn = Gtk.Button(label="Enable…")
         self.enable_btn.add_css_class("suggested-action")
-        self.enable_btn.connect("clicked", lambda *_: self._run_helper("--install"))
+        self.enable_btn.connect("clicked", lambda *_: self._start_session())
         close = Gtk.Button(icon_name="window-close-symbolic", tooltip_text="Dismiss")
         close.add_css_class("flat")
         close.add_css_class("circular")
@@ -233,11 +233,15 @@ class MainWindow(Adw.ApplicationWindow):
     def _update_banner(self):
         ok = self.backend.helper_ok
         fake = getattr(self.backend, "fake", False)
-        show = bool(self._notice) or (not ok and not self.dismissed and not fake)
-        self.banner_label.set_label(self._notice or self.BANNER_TEXT)
-        self.spinner.set_visible(self._helper_busy)
-        self.spinner.set_spinning(self._helper_busy)
-        self.enable_btn.set_visible(not ok and not self._helper_busy and not fake)
+        udp = getattr(self.backend, "udp", None)
+        starting = udp is not None and udp.proc is not None and not ok
+        busy = self._helper_busy or starting
+        show = bool(self._notice) or (not ok and not self.dismissed and not fake) or starting
+        self.banner_label.set_label(self._notice or ("Starting enhanced monitoring…" if starting
+                                                     else self.BANNER_TEXT))
+        self.spinner.set_visible(busy)
+        self.spinner.set_spinning(busy)
+        self.enable_btn.set_visible(not ok and not busy and not fake)
         self.banner_rev.set_reveal_child(show)
         self.act_udp.set_state(GLib.Variant.new_boolean(bool(ok)))
 
@@ -250,7 +254,42 @@ class MainWindow(Adw.ApplicationWindow):
         self._update_banner()
 
     def _on_udp(self, _act, value):
-        self._run_helper("--install" if value.get_boolean() else "--uninstall")
+        udp = getattr(self.backend, "udp", None)
+        if value.get_boolean():
+            self._start_session()
+        elif udp is not None and udp.session_active():
+            udp.stop_session()
+            self.dismissed = True
+            save_state({"udp_banner_dismissed": True})
+            self._update_banner()
+        elif trusted_helper():  # legacy service
+            self._run_helper("--uninstall")
+
+    def _start_session(self):
+        udp = getattr(self.backend, "udp", None)
+        if udp is None or udp.proc is not None or self._helper_busy:
+            return
+        helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "excubitor-helper.py")
+        self._notice = None
+        try:
+            udp.start_session(helper)
+        except OSError as e:
+            self._notice = f"Could not start pkexec: {e}"
+        self._update_banner()
+
+    def _check_session(self):
+        udp = getattr(self.backend, "udp", None)
+        ended = udp.ended if udp is not None else None
+        if ended is None:
+            return
+        udp.ended = None
+        rc, err = ended
+        if rc in (126, 127) and not err:
+            msg = "Authentication was cancelled or failed."
+        else:
+            msg = "Enhanced monitoring stopped" + (f": {err.splitlines()[-1]}" if err else f" (exit {rc}).")
+        self._notice = msg
+        self._update_banner()
 
     def _run_helper(self, flag):
         if self._helper_busy:
@@ -287,6 +326,12 @@ class MainWindow(Adw.ApplicationWindow):
             self._helper_done(flag, code == 0, msg)
 
         proc.communicate_utf8_async(None, None, done)
+
+    def do_close_request(self):
+        udp = getattr(self.backend, "udp", None)
+        if udp is not None:
+            udp.stop_session()
+        return False
 
     def _helper_done(self, flag, ok, msg):
         self._helper_busy = False
@@ -569,6 +614,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     # ---- polling (worker thread -> main thread)
     def _tick(self):
+        self._check_session()
         if not self._busy and not self.paused:
             self._busy = True
             threading.Thread(target=self._work, daemon=True).start()

@@ -31,13 +31,12 @@ def install_cli(on):
         return "could not %s: %s" % ("install" if on else "uninstall", e)
     if on:
         print("Installed to %s\nMenu entry: %s\nLauncher: %s" % (p["dir"], p["desktop"], p["bin"]))
-        if not trusted_helper():
-            print("For UDP rates and other users' processes: sudo python3 %s --install"
-                  % os.path.join(p["dir"], "excubitor-helper.py"))
+        print("UDP rates and other users' processes: use Enhanced Monitoring in the menu "
+              "(root helper, runs only while the window is open).")
     else:
         print("Removed %s, %s and %s" % (p["dir"], p["desktop"], p["bin"]))
         if trusted_helper():
-            print("The root helper is still installed: sudo python3 %s --uninstall" % trusted_helper())
+            print("An old always-on root helper service is still installed: sudo python3 %s --uninstall" % trusted_helper())
 
 
 if __name__ == "__main__":
