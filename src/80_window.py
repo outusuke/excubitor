@@ -328,10 +328,30 @@ class MainWindow(Adw.ApplicationWindow):
         proc.communicate_utf8_async(None, None, done)
 
     def do_close_request(self):
+        live = [c for c, _n in self.recs if not c.done.is_set()]
+        if live and not getattr(self, "_close_ok", False):
+            d = Adw.AlertDialog(heading="Stop recording?",
+                                body="Closing the window ends %d recording%s in progress."
+                                     % (len(live), "" if len(live) == 1 else "s"))
+            d.add_response("cancel", "Keep Open")
+            d.add_response("close", "Stop and Close")
+            d.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
+            d.set_default_response("cancel")
+            d.set_close_response("cancel")
+            d.connect("response", self._close_answer)
+            d.present(self)
+            return True
+        for c in live:
+            c.stop()
         udp = getattr(self.backend, "udp", None)
         if udp is not None:
             udp.stop_session()
         return False
+
+    def _close_answer(self, _d, response):
+        if response == "close":
+            self._close_ok = True
+            self.close()
 
     def _helper_done(self, flag, ok, msg):
         self._helper_busy = False
