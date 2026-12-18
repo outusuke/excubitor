@@ -197,10 +197,22 @@ def scan(want=()):
     return sorted(merged.values(), key=lambda g: (g["idle"], -g["conns"], g["name"].lower(), g["ns"]))
 
 
+_scan_lock = threading.Lock()   # scan() shares one InodeMap
+
+
 def group_for_pids(pids):
     """Capture targets (scan() entries) holding any of `pids`. For use by other programs (excubitor)."""
     pids = set(pids)
-    return [g for g in scan(pids) if pids & set(g["pids"])]
+    with _scan_lock:
+        found = scan(pids)
+    return [g for g in found if pids & set(g["pids"])]
+
+
+def refresh(g):
+    """g scanned again, so processes forked since the first scan are included. g itself if nothing matches."""
+    pids = set(g["pids"])
+    best = max(group_for_pids(pids), key=lambda x: len(pids & set(x["pids"])), default=None)
+    return best or g
 
 
 _NFT_SCRIPT = r'''

@@ -6,6 +6,7 @@
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -109,6 +110,47 @@ class CaptureTest(unittest.TestCase):
         self.assertTrue(c.done.wait(5))
         self.assertTrue(c.early)
         self.assertTrue(self.errors)
+
+
+class RefreshTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.bwrap = os.path.join(self.dir, "bwrap")
+        shutil.copy("/bin/sh", self.bwrap)
+        self.proc = subprocess.Popen([self.bwrap, "-c", "sleep 30 & while read x; do sleep 30 & done; wait"],
+                                     stdin=subprocess.PIPE)
+
+    def tearDown(self):
+        self.proc.stdin.close()
+        self.proc.kill()
+        self.proc.wait()
+        subprocess.run(["pkill", "-P", str(self.proc.pid)], check=False)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def children(self):
+        out = subprocess.run(["pgrep", "-P", str(self.proc.pid)], capture_output=True, text=True).stdout
+        return {int(p) for p in out.split()}
+
+    def test_refresh_includes_processes_forked_since_the_scan(self):
+        deadline = time.monotonic() + 5
+        while not self.children() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        g = excapture.group_for_pids({self.proc.pid})[0]
+        self.assertEqual(g["kind"], "bwrap")
+        self.proc.stdin.write(b"\n")
+        self.proc.stdin.flush()
+        deadline = time.monotonic() + 5
+        while len(self.children()) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        new = self.children() - set(g["pids"])
+        self.assertTrue(new, "no new process appeared")
+        fresh = excapture.refresh(g)
+        self.assertTrue(new <= set(fresh["pids"]))
+        self.assertTrue(set(g["pids"]) <= set(fresh["pids"]))
+
+    def test_refresh_keeps_the_group_when_everything_is_gone(self):
+        g = {"name": "gone", "pids": [2 ** 22 + 1], "conns": 0, "sandbox": False, "cg": None, "kind": "name"}
+        self.assertIs(excapture.refresh(g), g)
 
 
 if __name__ == "__main__":

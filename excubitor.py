@@ -1039,6 +1039,15 @@ class MainWindow(Adw.ApplicationWindow):
         ex = _exceptor()
 
         def go(path=None):
+            def work():  # the file dialog may have been open a while: pick up processes forked since the scan
+                try:
+                    fresh = ex.refresh(g)
+                except Exception:
+                    fresh = g
+                GLib.idle_add(run, fresh, path)
+            threading.Thread(target=work, daemon=True).start()
+
+        def run(g, path):
             try:
                 c = ex.launch(g, lambda m: GLib.idle_add(self._toast, m, True), out=path)
             except (ex.Missing, OSError) as e:
