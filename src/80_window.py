@@ -429,8 +429,11 @@ class MainWindow(Adw.ApplicationWindow):
             return {row.pid} if row.pid else set()
         return {row.pid} if row.pid else {c.pid for c in row.cmap.values() if c.pid}
 
-    def _toast(self, msg):
-        self.toasts.add_toast(Adw.Toast.new(msg))
+    def _toast(self, msg, keep=False):
+        t = Adw.Toast.new(msg)
+        if keep:
+            t.set_timeout(0)
+        self.toasts.add_toast(t)
 
     def _capture(self, record):
         ex, item = _exceptor(), (self._ctx[0] if self._ctx else None)
@@ -473,7 +476,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         def go(path=None):
             try:
-                c = ex.launch(g, lambda m: GLib.idle_add(self._toast, m), out=path)
+                c = ex.launch(g, lambda m: GLib.idle_add(self._toast, m, True), out=path)
             except (ex.Missing, OSError) as e:
                 return self._toast(str(e))
             if path:
