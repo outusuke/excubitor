@@ -502,7 +502,7 @@ class MainWindow(Adw.ApplicationWindow):
             if c.done.is_set():
                 self.recs.remove((c, name))
                 if c.size():
-                    self._toast("Saved %s" % c.out)
+                    self._toast(("Partial recording kept: %s" if c.early else "Saved %s") % c.out)
         self.act_stop.set_enabled(bool(self.recs))
         return " \u00b7 \u25cf recording %d" % len(self.recs) if self.recs else ""
 

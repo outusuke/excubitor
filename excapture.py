@@ -323,7 +323,7 @@ class Capture:
     """Handle on a running capture. stop() ends it; done is set once it has fully ended."""
 
     def __init__(self, p1, out=None):
-        self.p1, self.out, self.stopped = p1, out, False
+        self.p1, self.out, self.stopped, self.early = p1, out, False, False
         self.done = threading.Event()
 
     def stop(self):
@@ -379,9 +379,10 @@ def launch(g, on_error, gate=None, out=None):
                 os.unlink(out)          # failed before writing anything: don't leave an empty file
             except OSError:
                 pass
+        c.early = bool(out) and rc != 126 and not c.stopped  # 126 = pkexec dialog dismissed
         if rc not in (0, -13, 126) and lines and not c.stopped:  # -13 = SIGPIPE: wireshark was closed
             on_error(lines[-1])
-        elif out and rc != 126 and not c.stopped:  # 126 = pkexec dialog dismissed
+        elif c.early:
             on_error("Recording stopped on its own (exit %d)%s" % (rc, ": " + lines[-1] if lines else ""))
         c.done.set()
     threading.Thread(target=watch, daemon=True).start()
