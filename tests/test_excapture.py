@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import excapture  # noqa: E402
@@ -110,6 +111,27 @@ class CaptureTest(unittest.TestCase):
         self.assertTrue(c.done.wait(5))
         self.assertTrue(c.early)
         self.assertTrue(self.errors)
+
+    def hide(self, *names):
+        real = shutil.which
+        return mock.patch.object(shutil, "which", lambda n, *a, **k: None if n in names else real(n, *a, **k))
+
+    def test_recording_does_not_need_wireshark(self):
+        with self.hide("wireshark"):
+            c = self.start()
+        self.assertTrue(self.wait_for(lambda: c.size() > 0))
+        c.stop()
+        self.assertTrue(c.done.wait(5))
+        self.assertEqual(self.errors, [])
+
+    def test_opening_wireshark_needs_it(self):
+        with self.hide("wireshark"), self.assertRaises(excapture.Missing):
+            self.start(to_file=False)
+
+    def test_missing_pkexec_is_explained(self):
+        with self.hide("pkexec"), self.assertRaisesRegex(excapture.Missing, "pkexec not found"):
+            self.start()
+        self.assertFalse(os.path.exists(self.out))
 
 
 class RefreshTest(unittest.TestCase):

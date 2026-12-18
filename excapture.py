@@ -303,8 +303,6 @@ def ruleset(t, target, group):
 
 def build(g):
     """argv (to run as root) that writes a pcapng stream for this group to stdout."""
-    if not shutil.which("wireshark"):
-        raise Missing("wireshark not found (sudo dnf install wireshark)")
     if not shutil.which("dumpcap"):
         raise Missing("dumpcap not found (sudo dnf install wireshark-cli)")
     if g["sandbox"]:
@@ -359,6 +357,10 @@ def launch(g, on_error, gate=None, out=None):
     on_error(msg) is called from a thread if capture fails. Returns a Capture.
     gate(True) is called once the capture is listening, gate(False) if it ended without getting there.
     """
+    if not out and not shutil.which("wireshark"):
+        raise Missing("wireshark not found (sudo dnf install wireshark)")
+    if not shutil.which("pkexec"):
+        raise Missing("pkexec not found (sudo dnf install polkit)")
     cap = ["pkexec"] + build(g)
     if out:
         with open(out, "wb") as f:      # written by us, so the file belongs to the user, not root
