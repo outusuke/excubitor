@@ -255,8 +255,11 @@ echo exceptor-ready >&2
 exec 3<&0
 dumpcap -q -i nflog:$g -w - &
 d=$!
-{ cat <&3 >/dev/null; kill $d 2>/dev/null; } &
-wait $d
+{ while read -r _; do :; done <&3; kill $d 2>/dev/null; } &
+w=$!
+wait $d; rc=$?
+kill $w 2>/dev/null     # builtin read, so nothing is left holding our pipes after dumpcap dies
+exit $rc
 '''
 
 
@@ -264,8 +267,11 @@ _NS_SCRIPT = r'''
 exec 3<&0
 nsenter -t "$1" -n dumpcap -q -i any -w - &
 d=$!
-{ cat <&3 >/dev/null; kill $d 2>/dev/null; } &
-wait $d
+{ while read -r _; do :; done <&3; kill $d 2>/dev/null; } &
+w=$!
+wait $d; rc=$?
+kill $w 2>/dev/null
+exit $rc
 '''
 
 
@@ -375,6 +381,8 @@ def launch(g, on_error, gate=None, out=None):
                 pass
         if rc not in (0, -13, 126) and lines and not c.stopped:  # -13 = SIGPIPE: wireshark was closed
             on_error(lines[-1])
+        elif out and rc != 126 and not c.stopped:  # 126 = pkexec dialog dismissed
+            on_error("Recording stopped on its own (exit %d)%s" % (rc, ": " + lines[-1] if lines else ""))
         c.done.set()
     threading.Thread(target=watch, daemon=True).start()
     return c
