@@ -5,6 +5,11 @@ def rate(v):
     return GLib.format_size(int(v)) + "/s" if v >= 1 else "0 B/s"
 
 
+def clock(secs):
+    h, m = divmod(int(secs) // 60, 60)
+    return "%d:%02d:%02d" % (h, m, int(secs) % 60) if h else "%d:%02d" % (m, int(secs) % 60)
+
+
 def f_name(r):
     return f"{r.name} ({r.nproc})" if r.kind == "process" and r.nproc > 1 else r.name
 def f_pid(r):

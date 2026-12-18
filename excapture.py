@@ -324,6 +324,7 @@ class Capture:
 
     def __init__(self, p1, out=None):
         self.p1, self.out, self.stopped, self.early = p1, out, False, False
+        self.started = time.monotonic()
         self.done = threading.Event()
 
     def stop(self):
