@@ -984,8 +984,8 @@ class MainWindow(Adw.ApplicationWindow):
         def work():  # exceptor's /proc scan, off the UI thread
             try:
                 res = ex.group_for_pids(pids)
-            except OSError as e:
-                res = e
+            except Exception as e:  # any failure must reach _picked, or _scanning stays set
+                res = OSError(str(e))
             GLib.idle_add(self._picked, res, record)
         threading.Thread(target=work, daemon=True).start()
 
