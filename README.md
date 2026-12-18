@@ -67,6 +67,8 @@ python3 build.py --report   # what each layer uses
 
 The file name number is the layer (`00_prelude` lowest, `90_app` highest). A fragment may use names from its own layer or a lower one, never a higher one; the build fails if it does. `tools/verify_split.py` compares a built `excubitor.py` with an earlier commit's (AST, lines, behaviour under GTK).
 
+`python3 -m unittest discover tests` runs the capture engine tests. They use stand-in tools and need no root.
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
