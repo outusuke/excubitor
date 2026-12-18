@@ -30,7 +30,6 @@ _inodes = netdiag.InodeMap()
 
 _SHARED = re.compile(r"^(init\.scope|session-.*\.scope|vte-spawn-.*\.scope)$")
 _SCOPE_OK = {"xdg-dbus-proxy", "flatpak"}   # may share a Flatpak app's scope
-_MARK = "0x4e43"
 _READY = "exceptor-ready"   # printed by the capture script once its rules are in place
 _GATE_DELAY = 1.0          # seconds to let dumpcap start listening before a gated program is released
 _run_n = 0
@@ -217,7 +216,18 @@ def refresh(g):
 
 _NFT_SCRIPT = r'''
 t=$1; g=$2; rules=$3; cg=$4; shift 4; pids="$*"
-m=0x4e43; cgd=/sys/fs/cgroup; map=$(mktemp)
+cgd=/sys/fs/cgroup; map=$(mktemp)
+# each capture gets its own bit above the 0x4e43 pattern, so two at once don't log each other's flows
+exec 9>"${EXCEPTOR_LOCK:-/run/exceptor.lock}"; flock 9   # held until our rules are loaded, so two starting together pick different bits
+used=0
+for v in $(nft list ruleset 2>/dev/null | grep -o 'ct mark set ct mark | 0x[0-9a-f]*' | sed 's/.*| //'); do
+  used=$((used | v))
+done
+i=16
+while [ $i -lt 32 ] && [ $(((used >> i) & 1)) -eq 1 ]; do i=$((i + 1)); done
+[ $i -lt 32 ] || { echo "too many captures running at once" >&2; exit 1; }
+m=$(printf '0x%x' $((0x4e43 | (1 << i))))
+rules=$(printf '%s\n' "$rules" | sed "s/@MARK@/$m/g")
 back() {  # $1 pid, $2 original cgroup path
   d=$2
   while [ -n "$d" ]; do
@@ -241,6 +251,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 [ -z "$cg" ] && { mkdir "$cgd/$t" || exit 1; }
 printf '%s\n' "$rules" | nft -f - || exit 1
+exec 9>&-
 if [ -z "$cg" ]; then
   for p in $pids; do
     o=$(sed -n 's/^0:://p' /proc/$p/cgroup 2>/dev/null | sed 's/ (deleted)//; s#^/##')
@@ -289,13 +300,13 @@ exit $rc
 
 def ruleset(t, target, group):
     lvl = target.count("/") + 1
-    mark = "ct mark set ct mark | %s" % _MARK
+    mark = "ct mark set ct mark | @MARK@"   # the script swaps in this capture's own mark
     out = ["table inet %s {" % t]
     for hook in ("output", "input"):
         out.append("chain %s { type filter hook %s priority -10; policy accept;" % (hook, hook))
         out.append('socket cgroupv2 level %d "%s" %s' % (lvl, target, mark))
         iface = 'iifname != "lo" ' if hook == "input" else ""   # lo is already logged on output
-        out.append("%sct mark & %s == %s log group %d" % (iface, _MARK, _MARK, group))
+        out.append("%sct mark & @MARK@ == @MARK@ log group %d" % (iface, group))
         out.append("}")
     out.append("}")
     return "\n".join(out)

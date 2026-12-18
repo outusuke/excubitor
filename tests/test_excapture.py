@@ -19,7 +19,10 @@ import excapture  # noqa: E402
 # the wireshark stand-in outlives its input, like the real one
 STUBS = {
     "pkexec": 'exec "$@"\n',
-    "nft": 'case "$*" in "-f -") cat >/dev/null;; esac\n',
+    "nft": 'case "$*" in\n'
+           '  "-f -") cat > "${FAKE_NFT_RULES:-/dev/null}";;\n'
+           '  "list ruleset") printf "%s\\n" "$FAKE_NFT_LISTING";;\n'
+           'esac\n',
     "ss": "exit 0\n",
     "wireshark": 'if [ -n "$FAKE_WS_SECONDS" ]; then sleep "$FAKE_WS_SECONDS"; else cat >/dev/null; sleep 2; fi\n',
     "dumpcap": 'echo $$ > "$FAKE_PIDFILE"\n'
@@ -43,6 +46,9 @@ class CaptureTest(unittest.TestCase):
         self.saved = dict(os.environ)
         os.environ["PATH"] = self.dir + os.pathsep + os.environ["PATH"]
         os.environ["FAKE_PIDFILE"] = os.path.join(self.dir, "dumpcap.pid")
+        os.environ["EXCEPTOR_LOCK"] = os.path.join(self.dir, "lock")
+        os.environ["FAKE_NFT_RULES"] = os.path.join(self.dir, "rules.nft")
+        os.environ["FAKE_NFT_LISTING"] = ""
         os.environ.pop("FAKE_DUMPCAP", None)
         os.environ.pop("FAKE_WS_SECONDS", None)
         self.out = os.path.join(self.dir, "rec.pcapng")
@@ -111,6 +117,31 @@ class CaptureTest(unittest.TestCase):
         self.assertTrue(c.done.wait(5))
         self.assertTrue(c.early)
         self.assertTrue(self.errors)
+
+    def loaded_rules(self):
+        self.assertTrue(self.wait_for(lambda: os.path.exists(os.environ["FAKE_NFT_RULES"])
+                                      and os.path.getsize(os.environ["FAKE_NFT_RULES"]) > 0))
+        return open(os.environ["FAKE_NFT_RULES"]).read()
+
+    def test_first_capture_takes_the_lowest_mark_bit(self):
+        self.start()
+        rules = self.loaded_rules()
+        self.assertIn("0x14e43", rules)
+        self.assertNotIn("@MARK@", rules)
+
+    def test_a_capture_skips_mark_bits_already_in_use(self):
+        os.environ["FAKE_NFT_LISTING"] = "ct mark set ct mark | 0x00014e43\nct mark set ct mark | 0x00034e43"
+        self.start()
+        rules = self.loaded_rules()
+        self.assertIn("0x44e43", rules)
+        self.assertNotIn("0x14e43", rules)
+        self.assertNotIn("0x24e43", rules)
+
+    def test_all_mark_bits_taken_is_reported(self):
+        os.environ["FAKE_NFT_LISTING"] = "ct mark set ct mark | 0xffff4e43"
+        c = self.start()
+        self.assertTrue(c.done.wait(5))
+        self.assertTrue(any("too many captures" in e for e in self.errors), self.errors)
 
     def hide(self, *names):
         real = shutil.which
