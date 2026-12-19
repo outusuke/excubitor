@@ -55,6 +55,19 @@ def own_scope(path):
     return base.endswith((".scope", ".service")) and not _SHARED.match(base)
 
 
+def scope_of(path):
+    """The app's own scope for a cgroup path, or None. Podman keeps a container in <id>.scope/container."""
+    if not path:
+        return None
+    if own_scope(path):
+        return path
+    parts = path.split("/")
+    for n in range(len(parts) - 1, 0, -1):
+        if parts[n - 1].endswith(".scope") and own_scope(parts[n - 1]):
+            return "/".join(parts[:n])
+    return None
+
+
 def pretty(base):
     m = re.match(r"(docker|libpod|crio|cri-containerd)-([0-9a-f]{12})", base)
     if m:
@@ -134,8 +147,8 @@ def scan(want=()):
             key = ("ns", i["ns"])
         elif root:
             key = ("bwrap", root)
-        elif (pid in conns or pid in want) and i["cg"] and own_scope(i["cg"]):
-            key = ("cg", i["cg"])
+        elif (pid in conns or pid in want) and scope_of(i["cg"]):
+            key = ("cg", scope_of(i["cg"]))
         elif pid in conns or pid in want:
             key = ("name", i["comm"])
         else:
@@ -149,9 +162,9 @@ def scan(want=()):
     merged = {}
     for key, g in groups.items():
         if not g["sandbox"]:
-            cgs = {procs[p]["cg"] for p in g["pids"]}
-            c = cgs.pop() if len(cgs) == 1 else None
-            if c and own_scope(c):
+            scopes = {scope_of(procs[p]["cg"]) for p in g["pids"]}
+            c = scopes.pop() if len(scopes) == 1 else None
+            if c:
                 key = ("scope", c)
         m = merged.get(key)
         if m is None:
@@ -184,7 +197,7 @@ def scan(want=()):
     pid2g = {p: g for g in merged.values() for p in g["pids"]}
     scope2g = {g["cg"]: g for g in merged.values() if g["cg"]}
     for pid in bare:
-        g, p = scope2g.get(procs[pid]["cg"]), pid
+        g, p = scope2g.get(scope_of(procs[pid]["cg"])), pid
         for _ in range(64):
             if g or p not in procs:
                 break

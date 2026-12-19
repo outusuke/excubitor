@@ -165,6 +165,23 @@ class CaptureTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.out))
 
 
+class ScopeTest(unittest.TestCase):
+    def test_scope_is_found_past_sub_cgroups(self):
+        scope = "user.slice/user-1000.slice/user@1000.service/user.slice/libpod-0123456789abcdef.scope"
+        self.assertEqual(excapture.scope_of(scope + "/container"), scope)
+        self.assertEqual(excapture.scope_of(scope), scope)
+
+    def test_app_scope_and_service_are_their_own(self):
+        self.assertEqual(excapture.scope_of("user.slice/app-gnome-foo-123.scope"), "user.slice/app-gnome-foo-123.scope")
+        self.assertEqual(excapture.scope_of("system.slice/foo.service"), "system.slice/foo.service")
+
+    def test_shared_scopes_and_plain_cgroups_are_not_an_app(self):
+        for path in ("user.slice/session-3.scope", "user.slice/session-3.scope/x", "init.scope",
+                     "user.slice/user-1000.slice/user@1000.service/app.slice/x/y",
+                     "system.slice/foo.service/sub", "", None):
+            self.assertIsNone(excapture.scope_of(path), path)
+
+
 class RefreshTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
